@@ -10,7 +10,7 @@ public class MainForm : Form
     readonly TextBox excludeBox = new() { PlaceholderText = "none, or e.g. *.mp4, *.txt" };
     readonly QueueList queue = new();
     readonly Meter overallBar = new() { Dock = DockStyle.Fill, Maximum = 1000, Margin = new Padding(3, 5, 3, 5) };
-    readonly Label overallLabel = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3), Text = "Drag folders from the left pane to the right pane to copy." };
+    readonly Label overallLabel = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3), Text = "Drag folders or files from the left pane to the right pane to copy." };
     readonly Button cancelSelected, cancelAll, clearFinished;
     readonly SplitContainer outer = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
     readonly SplitContainer panes = new() { Dock = DockStyle.Fill };
@@ -32,7 +32,7 @@ public class MainForm : Form
 
         left = new BrowserPane(true, "Network PCs (source)", settings) { Dock = DockStyle.Fill };
         right = new BrowserPane(false, "This computer (destination)", settings) { Dock = DockStyle.Fill };
-        right.FoldersDropped += OnFoldersDropped;
+        right.ItemsDropped += OnItemsDropped;
         panes.Panel1.Controls.Add(left);
         panes.Panel2.Controls.Add(right);
 
@@ -199,7 +199,8 @@ public class MainForm : Form
 #if DEBUG
         // Test-only: "--drop <dest> <source>..." queues a copy without any real mouse input.
         int drop = Array.IndexOf(startPaths, "--drop");
-        if (drop >= 0) OnFoldersDropped(startPaths[(drop + 2)..], startPaths[drop + 1]);
+        if (drop >= 0)
+            OnItemsDropped(startPaths[(drop + 2)..].Select(p => new Entry { Path = p, Kind = File.Exists(p) ? EntryKind.File : EntryKind.Folder }).ToArray(), startPaths[drop + 1]);
 #endif
     }
 
@@ -220,7 +221,7 @@ public class MainForm : Form
         settings.ExcludeFiles = excludeBox.Text.Trim();
     }
 
-    void OnFoldersDropped(string[] sources, string targetFolder)
+    void OnItemsDropped(Entry[] items, string targetFolder)
     {
         SaveFilters();
         try { settings.Save(); } catch { /* losing the saved filter text must not block a copy */ }
@@ -237,8 +238,25 @@ public class MainForm : Form
                 "Switches that delete files", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
 
-        foreach (string source in sources)
+        var dropped = items.Where(i => !i.IsContainer).ToList();
+        var filtered = dropped.Where(f => !options.PassesFilters(Path.GetFileName(f.Path))).ToList();
+        if (filtered.Count > 0)
         {
+            string count = filtered.Count == dropped.Count ? (dropped.Count == 1 ? "The file" : $"All {dropped.Count} files")
+                : $"{filtered.Count} of {dropped.Count} files";
+            string verb = filtered.Count == 1 ? "is" : "are";
+            string text = $"{count} {verb} left out by the Only copy or Exclude filter."
+                + Environment.NewLine + Environment.NewLine + "Yes: copy " + (dropped.Count == 1 ? "it" : $"all {dropped.Count}") + " anyway."
+                + (filtered.Count < dropped.Count ? Environment.NewLine + $"No: copy only the {dropped.Count - filtered.Count} that match." : Environment.NewLine + "No: skip " + (dropped.Count == 1 ? "it." : "them."))
+                + Environment.NewLine + "Cancel: copy nothing.";
+            var answer = MessageBox.Show(this, text, "Filtered files", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (answer == DialogResult.Cancel) return;
+            if (answer == DialogResult.No) items = items.Except(filtered).ToArray();
+        }
+
+        foreach (var item in items.Where(i => i.IsContainer))
+        {
+            string source = item.Path;
             string name = Path.GetFileName(source);
             string dest = Path.Combine(targetFolder, options.DestinationName(name));
 
@@ -247,21 +265,38 @@ public class MainForm : Form
                 overallLabel.Text = $"Skipped {name}: the destination is inside the source.";
                 continue;
             }
-            if (jobs.Any(j => !j.Finished && Same(j.Source, source) && Same(j.Dest, dest))) continue;
+            if (jobs.Any(j => !j.Finished && j.Files == null && Same(j.Source, source) && Same(j.Dest, dest))) continue;
 
             // Two sources in one batch can shorten to the same name. Keep them apart.
             string unique = dest;
-            for (int n = 2; jobs.Any(j => !j.Finished && Same(j.Dest, unique)); n++) unique = $"{dest} ({n})";
+            for (int n = 2; jobs.Any(j => !j.Finished && j.Files == null && Same(j.Dest, unique)); n++) unique = $"{dest} ({n})";
 
-            var job = new CopyJob { Source = source, Dest = unique, Name = name, Machine = FileSource.MachineOf(source), Options = options };
-            job.Row = new ListViewItem(new[] { job.Machine, name, unique, "", "", "", "", "" }) { Tag = job };
-            jobs.Add(job);
-            queue.Items.Add(job.Row);
-            job.ScanTask = ScanAsync(job);
+            AddJob(new CopyJob { Source = source, Dest = unique, Name = name, Options = options });
         }
+
+        // Files go straight into the target folder, one robocopy run per source folder.
+        // Chunked so a big selection stays under the command line length limit.
+        foreach (var group in items.Where(i => !i.IsContainer).GroupBy(i => Path.GetDirectoryName(i.Path), StringComparer.OrdinalIgnoreCase))
+            foreach (string[] files in group.Select(i => Path.GetFileName(i.Path)).Chunk(100))
+            {
+                if (jobs.Any(j => !j.Finished && j.Files != null && Same(j.Source, group.Key) && Same(j.Dest, targetFolder)
+                        && j.Files.SequenceEqual(files, StringComparer.OrdinalIgnoreCase))) continue;
+                string name = files.Length == 1 ? files[0] : $"{files.Length} files from {Path.GetFileName(group.Key)}";
+                AddJob(new CopyJob { Source = group.Key, Dest = targetFolder, Files = files, Name = name, Options = options });
+            }
+
         UpdateButtons();
         foreach (string machine in jobs.Where(j => j.State == JobState.Waiting).Select(j => j.Machine).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
             Pump(machine);
+    }
+
+    void AddJob(CopyJob job)
+    {
+        job.Machine = FileSource.MachineOf(job.Source);
+        job.Row = new ListViewItem(new[] { job.Machine, job.Name, job.Dest, "", "", "", "", "" }) { Tag = job };
+        jobs.Add(job);
+        queue.Items.Add(job.Row);
+        job.ScanTask = ScanAsync(job);
     }
 
     static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
@@ -275,7 +310,7 @@ public class MainForm : Form
             job.ScanStarted = true;
             try
             {
-                await Robocopy.RunAsync(job.Options.BuildArgs(job.Source, job.Dest, true), job.AddScanned, _ => { }, job.Cts.Token);
+                await Robocopy.RunAsync(job.Options.BuildArgs(job.Source, job.Dest, true, job.Files), job.AddScanned, _ => { }, job.Cts.Token);
             }
             finally { gate.Release(); }
         }
@@ -312,7 +347,7 @@ public class MainForm : Form
         job.Log(job.CopyCommand);
         try
         {
-            job.ExitCode = await Robocopy.RunAsync(job.Options.BuildArgs(job.Source, job.Dest, false), job.AddFile, job.Log, job.Cts.Token, p => job.CopyProcess = p);
+            job.ExitCode = await Robocopy.RunAsync(job.Options.BuildArgs(job.Source, job.Dest, false, job.Files), job.AddFile, job.Log, job.Cts.Token, p => job.CopyProcess = p);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -380,7 +415,7 @@ public class MainForm : Form
         if (batch.Count == 0)
         {
             overallBar.Value = 0;
-            if (jobs.Any(j => j.InBatch)) overallLabel.Text = "Cancelled. Partly copied files stay in the destination. Drop the folder again to resume.";
+            if (jobs.Any(j => j.InBatch)) overallLabel.Text = "Cancelled. Partly copied files stay in the destination. Drop it again to resume.";
             return;
         }
 
@@ -394,7 +429,7 @@ public class MainForm : Form
         int permille = total > 0 ? (int)Math.Min(1000, done * 1000 / total) : (finished == batch.Count ? 1000 : 0);
         overallBar.Value = permille;
 
-        string text = $"{finished} of {batch.Count} folders, {FileSource.FormatBytes(done)} of {FileSource.FormatBytes(total)} ({permille / 10}%)";
+        string text = $"{finished} of {batch.Count} items, {FileSource.FormatBytes(done)} of {FileSource.FormatBytes(total)} ({permille / 10}%)";
         if (scanning) text += ", still scanning";
         double seconds = batchClock.Elapsed.TotalSeconds;
         if (finished < batch.Count && seconds > 2 && done > 0)

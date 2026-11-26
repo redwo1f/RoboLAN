@@ -4,7 +4,7 @@ namespace RoboLAN;
 
 public class BrowserPane : UserControl
 {
-    const string DragFormat = "RoboLAN.Folders";
+    const string DragFormat = "RoboLAN.Entries";
 
     readonly bool remote;
     readonly AppSettings settings;
@@ -20,8 +20,8 @@ public class BrowserPane : UserControl
 
     public string CurrentPath { get; private set; } = "";
 
-    /// <summary>Raised on the destination pane: source folders, target folder.</summary>
-    public event Action<string[], string> FoldersDropped;
+    /// <summary>Raised on the destination pane: source folders and files, target folder.</summary>
+    public event Action<Entry[], string> ItemsDropped;
 
     public BrowserPane(bool isRemote, string title, AppSettings appSettings)
     {
@@ -285,11 +285,10 @@ public class BrowserPane : UserControl
 
     void OnItemDrag(object sender, ItemDragEventArgs e)
     {
-        var selected = list.SelectedItems.Cast<ListViewItem>().Select(i => (Entry)i.Tag).ToList();
-        string[] folders = selected.Where(s => s.Kind is EntryKind.Folder or EntryKind.Share).Select(s => s.Path).ToArray();
-        if (folders.Length == 0) { status.Text = "Only folders can be dragged."; return; }
-        if (folders.Length < selected.Count) status.Text = "Files in the selection are skipped. Only folders are copied.";
-        list.DoDragDrop(new DataObject(DragFormat, folders), DragDropEffects.Copy);
+        var items = list.SelectedItems.Cast<ListViewItem>().Select(i => (Entry)i.Tag)
+            .Where(s => s.Kind is EntryKind.Folder or EntryKind.Share or EntryKind.File).ToArray();
+        if (items.Length == 0) { status.Text = "Only folders and files can be dragged."; return; }
+        list.DoDragDrop(new DataObject(DragFormat, items), DragDropEffects.Copy);
     }
 
     void OnDragOver(object sender, DragEventArgs e)
@@ -306,7 +305,7 @@ public class BrowserPane : UserControl
         var (_, target) = DropTargetAt(new Point(e.X, e.Y));
         SetDropRow(null);
         status.Text = $"{list.Items.Count} items";
-        if (target != null) FoldersDropped?.Invoke((string[])e.Data.GetData(DragFormat), target);
+        if (target != null) ItemsDropped?.Invoke((Entry[])e.Data.GetData(DragFormat), target);
     }
 
     // Over a folder's name: into that folder. Anywhere else: the folder being shown (Explorer's behavior).

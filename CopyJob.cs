@@ -11,6 +11,7 @@ public enum JobState { Waiting, Copying, Done, NothingToCopy, Failed, Cancelled 
 public class CopyJob
 {
     public string Source, Dest, Name, Machine;
+    public string[] Files; // null for a folder copy.
     public AppSettings Options;
     public JobState State = JobState.Waiting;
     public bool InBatch = true, ScanStarted, ScanDone;
@@ -37,7 +38,7 @@ public class CopyJob
 
     public bool Finished => State >= JobState.Done;
 
-    public string CopyCommand => AppSettings.FormatCommand(Options.BuildArgs(Source, Dest, false));
+    public string CopyCommand => AppSettings.FormatCommand(Options.BuildArgs(Source, Dest, false, Files));
 
     public void AddFile(long size)
     {

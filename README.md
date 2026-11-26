@@ -1,6 +1,6 @@
 # RoboLAN
 
-A small Windows app for copying folders from other PCs on your network with robocopy, by drag and drop.
+A small Windows app for copying folders and files from other PCs on your network with robocopy, by drag and drop.
 
 ![RoboLAN demo: dragging six folders from a network PC and copying them](docs/demo.gif)
 
@@ -12,6 +12,14 @@ Drag one or more folders from the left pane onto a folder in the right pane, and
 robocopy "\\PC\share\Some folder" "D:\Copies\Some folder" /E /MT:32 /R:3 /W:5 /XJ
 ```
 
+You can also drag one or more files, on their own or together with folders. Files go straight into the folder you drop them on, with one robocopy run per source folder:
+
+```
+robocopy "\\PC\share\Some folder" "D:\Copies" a.jpg b.jpg /MT:32 /R:3 /W:5 /XJ
+```
+
+If the "Only copy" or "Exclude" filter leaves out any of the dragged files, RoboLAN asks whether to copy them anyway, copy only the files that match, or cancel. Subfolders (`/E`) don't apply to dragged files, and `/MIR` and `/PURGE` are left out so nothing else in the destination folder gets deleted.
+
 ## Download
 
 Get `RoboLAN.exe` from the [latest release](https://github.com/redwo1f/RoboLAN/releases/latest). It's a single file with no installer, so put it in any folder and run it.
@@ -22,12 +30,12 @@ It needs the free [.NET Desktop Runtime](https://dotnet.microsoft.com/download/d
 
 ![RoboLAN main window](docs/main-window.png)
 
-- **Scan, then copy.** Each dropped folder is first scanned with robocopy's list-only mode (`/L`) to count its files and bytes, then copied for real. That count drives the progress bars.
-- **One queue per PC.** Folders from the same PC copy one after another. Folders from different PCs copy at the same time.
-- **Progress.** The bottom list shows each folder's source PC, destination, status (Waiting, Scanning, Queued, Copying, Done, Failed), files, size, live speed and progress. The line below it shows overall progress, the combined current speed and an estimate of time left.
+- **Scan, then copy.** Each dropped folder, or group of dropped files, is first scanned with robocopy's list-only mode (`/L`) to count its files and bytes, then copied for real. That count drives the progress bars.
+- **One queue per PC.** Copies from the same PC run one after another. Copies from different PCs copy at the same time.
+- **Progress.** The bottom list shows each copy's source PC, destination, status (Waiting, Scanning, Queued, Copying, Done, Failed), files, size, live speed and progress. The line below it shows overall progress, the combined current speed and an estimate of time left.
 - **Live speed** comes from the bytes the robocopy process has read over the last 10 seconds, so it stays accurate on slow links where robocopy reports finished files only in batches.
-- **Filters.** "Only copy" (e.g. `*.jpg, *.png`) and "Exclude" (e.g. `*.mp4, *.txt`) boxes above the list apply to the next drop.
-- **Cancel and resume.** Cancel stops the copy and keeps partly copied files. Dropping the same folder again resumes, since robocopy skips files that are already there.
+- **Filters.** "Only copy" (e.g. `*.jpg, *.png`) and "Exclude" (e.g. `*.mp4, *.txt`) boxes above the list apply to the next drop. For dragged files you're asked first (see above).
+- **Cancel and resume.** Cancel stops the copy and keeps partly copied files. Dropping the same folder or files again resumes, since robocopy skips files that are already there.
 - **Log.** Start, end, speed every 5 minutes and any robocopy errors go to `RoboLAN-log.txt` beside the exe.
 
 ## Settings

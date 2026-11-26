@@ -92,12 +92,27 @@ public class AppSettings
         return result;
     }
 
-    public List<string> BuildArgs(string source, string dest, bool scanOnly)
+    // Same idea as robocopy's file specs and /XF, matched on the file name.
+    public bool PassesFilters(string fileName)
+    {
+        static bool Matches(string pattern, string name) =>
+            System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(Path.GetFileName(pattern), name);
+        var includes = ParseFilters(IncludeFiles);
+        if (includes.Count > 0 && !includes.Any(p => Matches(p, fileName))) return false;
+        return !ParseFilters(ExcludeFiles).Any(p => Matches(p, fileName));
+    }
+
+    // files: hand-picked names inside source. The drop asks about filtered ones first. Subfolders and both filters don't apply to them.
+    public List<string> BuildArgs(string source, string dest, bool scanOnly, string[] files = null)
     {
         var args = new List<string> { source, dest };
-        args.AddRange(ParseFilters(IncludeFiles));
-        if (CopySubfolders) args.Add("/E");
-        var excludes = ParseFilters(ExcludeFiles);
+        if (files != null) args.AddRange(files);
+        else
+        {
+            args.AddRange(ParseFilters(IncludeFiles));
+            if (CopySubfolders) args.Add("/E");
+        }
+        var excludes = files != null ? new List<string>() : ParseFilters(ExcludeFiles);
         if (excludes.Count > 0)
         {
             args.Add("/XF");
@@ -109,7 +124,12 @@ public class AppSettings
         // Output format the progress parser depends on.
         args.AddRange(new[] { "/NP", "/BYTES", "/NDL", "/NJH", "/NJS", "/NC" });
         foreach (Match m in Regex.Matches(ExtraArgs ?? "", "\"[^\"]*\"|\\S+"))
-            args.Add(m.Value.Trim('"'));
+        {
+            string arg = m.Value.Trim('"');
+            // Files land straight in the destination folder, so a purge would wipe everything else in it.
+            if (files != null && arg.ToUpperInvariant() is "/MIR" or "/PURGE") continue;
+            args.Add(arg);
+        }
         return args;
     }
 
