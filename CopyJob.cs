@@ -16,8 +16,9 @@ public class CopyJob
     public JobState State = JobState.Waiting;
     public bool InBatch = true, ScanStarted, ScanDone;
     public int ExitCode;
-    public long TotalBytes, TotalFiles, CopiedBytes, CopiedFiles;
+    public long CopiedBytes, CopiedFiles;
     public Task ScanTask;
+    public Task ExistingChoice; // The drop's "files already exist" question, when it asks one.
     public ListViewItem Row;
     public readonly CancellationTokenSource Cts = new();
     readonly List<string> log = new();
@@ -40,17 +41,42 @@ public class CopyJob
 
     public string CopyCommand => AppSettings.FormatCommand(Options.BuildArgs(Source, Dest, false, Files));
 
-    public void AddFile(long size)
+    // Scanned files by how they compare with the destination: [0] not there yet, [1] different, [2] identical.
+    readonly long[] scanFiles = new long[3], scanBytes = new long[3];
+
+    // "*EXTRA File" lines are destination files the source doesn't have. They are never copied.
+    static bool IsExtra(string fileClass) => fileClass.StartsWith('*');
+
+    public void AddFile(string fileClass, long size)
     {
+        if (IsExtra(fileClass)) return;
         Interlocked.Increment(ref CopiedFiles);
         Interlocked.Add(ref CopiedBytes, size);
     }
 
-    public void AddScanned(long size)
+    // Unknown classes (another Windows language) count as new, which means no question gets asked.
+    public void AddScanned(string fileClass, long size)
     {
-        Interlocked.Increment(ref TotalFiles);
-        Interlocked.Add(ref TotalBytes, size);
+        if (IsExtra(fileClass)) return;
+        int group = fileClass switch { "Same" or "Tweaked" => 2, "Newer" or "Older" or "Changed" => 1, _ => 0 };
+        Interlocked.Increment(ref scanFiles[group]);
+        Interlocked.Add(ref scanBytes[group], size);
     }
+
+    // How many scan groups the copy takes. Ask behaves like ReplaceDifferent until it's answered.
+    int Groups => Options.Existing switch { ExistingFiles.Skip => 1, ExistingFiles.ReplaceAll => 3, _ => 2 };
+
+    long Sum(long[] counts)
+    {
+        long total = 0;
+        for (int i = 0; i < Groups; i++) total += Interlocked.Read(ref counts[i]);
+        return total;
+    }
+
+    public long TotalFiles => Sum(scanFiles);
+    public long TotalBytes => Sum(scanBytes);
+    public long ExistingCount => Interlocked.Read(ref scanFiles[1]) + Interlocked.Read(ref scanFiles[2]);
+    public long DifferentCount => Interlocked.Read(ref scanFiles[1]);
 
     public void Log(string line)
     {
@@ -63,7 +89,7 @@ public class CopyJob
     }
 
     // A retried file is counted again, so cap at the scanned total.
-    long FilesDone => Math.Min(Interlocked.Read(ref CopiedFiles), Interlocked.Read(ref TotalFiles));
+    long FilesDone => Math.Min(Interlocked.Read(ref CopiedFiles), TotalFiles);
 
     // Called on every UI refresh. Robocopy's output arrives in delayed chunks of about 30 files on a slow link,
     // so speed comes from the bytes the process has actually read. A stall reads as 0 B/s.
@@ -120,14 +146,14 @@ public class CopyJob
 
     public long DoneBytes => State is JobState.Done or JobState.NothingToCopy
         ? TotalBytes
-        : Math.Min(Interlocked.Read(ref CopiedBytes), Interlocked.Read(ref TotalBytes));
+        : Math.Min(Interlocked.Read(ref CopiedBytes), TotalBytes);
 
     public int Percent
     {
         get
         {
             if (State is JobState.Done or JobState.NothingToCopy) return 100;
-            long total = Interlocked.Read(ref TotalBytes);
+            long total = TotalBytes;
             if (!ScanDone || total == 0) return 0;
             return (int)Math.Min(100, Math.Min(Interlocked.Read(ref CopiedBytes), total) * 100 / total);
         }
@@ -159,7 +185,8 @@ public static class CopyLog
 
 public static class Robocopy
 {
-    static readonly Regex FileLine = new(@"^\s*(\d+)\t(.+)$", RegexOptions.Compiled);
+    // "\t    New File  \t\t   1234\tpath". The class is optional and never starts with a digit.
+    static readonly Regex FileLine = new(@"^\s*(?:([^\t\d][^\t]*?)\s*\t)?\s*(\d+)\t(.+)$", RegexOptions.Compiled);
 
     [StructLayout(LayoutKind.Sequential)]
     struct IoCounters { public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes; }
@@ -174,7 +201,7 @@ public static class Robocopy
         catch { return -1; }
     }
 
-    public static async Task<int> RunAsync(IEnumerable<string> args, Action<long> onFile, Action<string> onOther, CancellationToken token, Action<Process> onStarted = null)
+    public static async Task<int> RunAsync(IEnumerable<string> args, Action<string, long> onFile, Action<string> onOther, CancellationToken token, Action<Process> onStarted = null)
     {
         token.ThrowIfCancellationRequested();
         var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "robocopy.exe"))
@@ -194,7 +221,7 @@ public static class Robocopy
         while ((line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false)) != null)
         {
             var match = FileLine.Match(line);
-            if (match.Success) onFile(long.Parse(match.Groups[1].Value));
+            if (match.Success) onFile(match.Groups[1].Value.Trim(), long.Parse(match.Groups[2].Value));
             else if (!string.IsNullOrWhiteSpace(line)) onOther(line.Trim());
         }
         await process.WaitForExitAsync().ConfigureAwait(false);

@@ -35,12 +35,13 @@ It needs the free [.NET Desktop Runtime](https://dotnet.microsoft.com/download/d
 - **Progress.** The bottom list shows each copy's source PC, destination, status (Waiting, Scanning, Queued, Copying, Done, Failed), files, size, live speed and progress. The line below it shows overall progress, the combined current speed and an estimate of time left.
 - **Live speed** comes from the bytes the robocopy process has read over the last 10 seconds, so it stays accurate on slow links where robocopy reports finished files only in batches.
 - **Filters.** "Only copy" (e.g. `*.jpg, *.png`) and "Exclude" (e.g. `*.mp4, *.txt`) boxes above the list apply to the next drop. For dragged files you're asked first (see above).
-- **Cancel and resume.** Cancel stops the copy and keeps partly copied files. Dropping the same folder or files again resumes, since robocopy skips files that are already there.
+- **Files already in the destination.** Identical files (same size and time) are always skipped. If some existing files are different, RoboLAN asks once per drop, after scanning: skip them, replace the different ones, replace all, or cancel. Settings can make that choice for every copy instead.
+- **Cancel and resume.** Cancel stops the copy and keeps partly copied files. Dropping the same folder or files again resumes, since robocopy skips files that are already there. Choose "Replace the different" when resuming. "Skip" leaves the partly copied files as they are.
 - **Log.** Start, end, speed every 5 minutes and any robocopy errors go to `RoboLAN-log.txt` beside the exe.
 
 ## Settings
 
-The Settings button sets robocopy's thread count (`/MT`), retries (`/R`), wait time (`/W`), subfolders (`/E`), skipping junctions (`/XJ`), extra switches, the default local folder (`C:\` until you change it), extra PC names to always list, an optional regex for shortening destination folder names, and dark or light theme. It shows a preview of the full command.
+The Settings button sets robocopy's thread count (`/MT`), retries (`/R`), wait time (`/W`), subfolders (`/E`), skipping junctions (`/XJ`), what to do with files already in the destination, extra switches, the default local folder (`C:\` until you change it), extra PC names to always list, an optional regex for shortening destination folder names, and dark or light theme. It shows a preview of the full command.
 
 ![RoboLAN settings](docs/settings.png)
 

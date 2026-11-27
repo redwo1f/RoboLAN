@@ -47,6 +47,11 @@ public static class Theme
                 if (control is TextBox box) box.BorderStyle = BorderStyle.FixedSingle;
                 else ((NumericUpDown)control).BorderStyle = BorderStyle.FixedSingle;
                 break;
+            case ComboBox combo:
+                combo.FlatStyle = FlatStyle.Flat;
+                combo.BackColor = Field;
+                combo.ForeColor = Text;
+                break;
             case Button button:
                 button.FlatStyle = FlatStyle.Flat;
                 button.FlatAppearance.BorderColor = Border;

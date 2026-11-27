@@ -25,9 +25,13 @@ public class WindowLayout
     public int[] QueueColumns { get; set; }
 }
 
+// What to do with source files that already exist in the destination.
+public enum ExistingFiles { Ask, Skip, ReplaceDifferent, ReplaceAll }
+
 public class AppSettings
 {
     public WindowLayout Layout { get; set; }
+    public ExistingFiles Existing { get; set; } = ExistingFiles.Ask;
     public bool DarkMode { get; set; } = true;
     public int Threads { get; set; } = 32;
     public int Retries { get; set; } = 3;
@@ -118,11 +122,17 @@ public class AppSettings
             args.Add("/XF");
             args.AddRange(excludes);
         }
-        if (scanOnly) args.AddRange(new[] { "/L", "/R:0", "/W:0" });
-        else args.AddRange(new[] { $"/MT:{Threads}", $"/R:{Retries}", $"/W:{WaitSeconds}" });
+        // The scan lists identical files too, so the totals can follow whatever is chosen for existing files.
+        if (scanOnly) args.AddRange(new[] { "/L", "/R:0", "/W:0", "/IS", "/IT" });
+        else
+        {
+            args.AddRange(new[] { $"/MT:{Threads}", $"/R:{Retries}", $"/W:{WaitSeconds}" });
+            if (Existing == ExistingFiles.Skip) args.AddRange(new[] { "/XC", "/XN", "/XO" });
+            else if (Existing == ExistingFiles.ReplaceAll) args.AddRange(new[] { "/IS", "/IT" });
+        }
         if (ExcludeJunctions) args.Add("/XJ");
-        // Output format the progress parser depends on.
-        args.AddRange(new[] { "/NP", "/BYTES", "/NDL", "/NJH", "/NJS", "/NC" });
+        // Output format the progress parser depends on. File classes stay in so *EXTRA lines can be told apart.
+        args.AddRange(new[] { "/NP", "/BYTES", "/NDL", "/NJH", "/NJS" });
         foreach (Match m in Regex.Matches(ExtraArgs ?? "", "\"[^\"]*\"|\\S+"))
         {
             string arg = m.Value.Trim('"');

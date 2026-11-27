@@ -254,6 +254,7 @@ public class MainForm : Form
             if (answer == DialogResult.No) items = items.Except(filtered).ToArray();
         }
 
+        var added = new List<CopyJob>();
         foreach (var item in items.Where(i => i.IsContainer))
         {
             string source = item.Path;
@@ -271,7 +272,7 @@ public class MainForm : Form
             string unique = dest;
             for (int n = 2; jobs.Any(j => !j.Finished && j.Files == null && Same(j.Dest, unique)); n++) unique = $"{dest} ({n})";
 
-            AddJob(new CopyJob { Source = source, Dest = unique, Name = name, Options = options });
+            added.Add(AddJob(new CopyJob { Source = source, Dest = unique, Name = name, Options = options }));
         }
 
         // Files go straight into the target folder, one robocopy run per source folder.
@@ -282,21 +283,42 @@ public class MainForm : Form
                 if (jobs.Any(j => !j.Finished && j.Files != null && Same(j.Source, group.Key) && Same(j.Dest, targetFolder)
                         && j.Files.SequenceEqual(files, StringComparer.OrdinalIgnoreCase))) continue;
                 string name = files.Length == 1 ? files[0] : $"{files.Length} files from {Path.GetFileName(group.Key)}";
-                AddJob(new CopyJob { Source = group.Key, Dest = targetFolder, Files = files, Name = name, Options = options });
+                added.Add(AddJob(new CopyJob { Source = group.Key, Dest = targetFolder, Files = files, Name = name, Options = options }));
             }
+
+        if (options.Existing == ExistingFiles.Ask && added.Count > 0)
+        {
+            var choice = AskAboutExisting(added, options);
+            foreach (var job in added) job.ExistingChoice = choice;
+        }
 
         UpdateButtons();
         foreach (string machine in jobs.Where(j => j.State == JobState.Waiting).Select(j => j.Machine).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
             Pump(machine);
     }
 
-    void AddJob(CopyJob job)
+    CopyJob AddJob(CopyJob job)
     {
         job.Machine = FileSource.MachineOf(job.Source);
         job.Row = new ListViewItem(new[] { job.Machine, job.Name, job.Dest, "", "", "", "", "" }) { Tag = job };
         jobs.Add(job);
         queue.Items.Add(job.Row);
         job.ScanTask = ScanAsync(job);
+        return job;
+    }
+
+    // One question for the whole drop once its scans are done. The answer goes into the drop's shared options.
+    async Task AskAboutExisting(List<CopyJob> drop, AppSettings options)
+    {
+        await Task.WhenAll(drop.Select(j => j.ScanTask));
+        var live = drop.Where(j => j.State == JobState.Waiting).ToList();
+        long different = live.Sum(j => j.DifferentCount);
+        // Identical files are skipped anyway, so there's only something to decide when some differ.
+        if (different == 0) { options.Existing = ExistingFiles.ReplaceDifferent; return; }
+
+        var choice = Dialogs.AskExisting(this, live.Sum(j => j.ExistingCount), different);
+        if (choice == null) foreach (var job in live) CancelJob(job);
+        else options.Existing = choice.Value;
     }
 
     static bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
@@ -339,6 +361,7 @@ public class MainForm : Form
     async Task RunJob(CopyJob job)
     {
         await job.ScanTask;
+        if (job.ExistingChoice != null) await job.ExistingChoice;
         if (job.State != JobState.Waiting) return;
 
         job.State = JobState.Copying;
@@ -415,13 +438,13 @@ public class MainForm : Form
         if (batch.Count == 0)
         {
             overallBar.Value = 0;
-            if (jobs.Any(j => j.InBatch)) overallLabel.Text = "Cancelled. Partly copied files stay in the destination. Drop it again to resume.";
+            if (jobs.Any(j => j.InBatch)) overallLabel.Text = "Cancelled. Partly copied files stay in the destination. Drop it again to resume (Skip leaves them unfinished).";
             return;
         }
 
-        long total = batch.Sum(j => Interlocked.Read(ref j.TotalBytes));
+        long total = batch.Sum(j => j.TotalBytes);
         // A failed event is over, so it counts as complete for the overall bar. Its row shows the real amount.
-        long done = batch.Sum(j => j.Finished ? Interlocked.Read(ref j.TotalBytes) : j.DoneBytes);
+        long done = batch.Sum(j => j.Finished ? j.TotalBytes : j.DoneBytes);
         int finished = batch.Count(j => j.Finished);
         int failed = batch.Count(j => j.State == JobState.Failed);
         bool scanning = batch.Any(j => !j.ScanDone);
