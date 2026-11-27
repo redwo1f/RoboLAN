@@ -62,11 +62,13 @@ public static class Dialogs
         form.Controls.Add(layout);
         form.CancelButton = cancel;
         Theme.Apply(form);
-#if DEBUG
-        // Test builds keep it off screen like the main window.
+        // CenterParent put it at the top left of the desktop, so center it by hand once its size is known.
         form.StartPosition = FormStartPosition.Manual;
-        form.Location = new Point(-4000, 300);
-#endif
+        form.Load += (_, _) =>
+        {
+            if (owner is Form parent)
+                form.Location = new Point(parent.Left + (parent.Width - form.Width) / 2, parent.Top + (parent.Height - form.Height) / 2);
+        };
         form.ShowDialog(owner);
         return result;
     }
