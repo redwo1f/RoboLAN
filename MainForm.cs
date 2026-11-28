@@ -10,7 +10,7 @@ public class MainForm : Form
     readonly TextBox excludeBox = new() { PlaceholderText = "none, or e.g. *.mp4, *.txt" };
     readonly QueueList queue = new();
     readonly Meter overallBar = new() { Dock = DockStyle.Fill, Maximum = 1000, Margin = new Padding(3, 5, 3, 5) };
-    readonly Label overallLabel = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3), Text = "Drag folders or files from the left pane to the right pane to copy." };
+    readonly Label overallLabel = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3), Text = "Drag folders or files from one pane to the other to copy." };
     readonly Button cancelSelected, cancelAll, clearFinished;
     readonly SplitContainer outer = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
     readonly SplitContainer panes = new() { Dock = DockStyle.Fill };
@@ -30,9 +30,10 @@ public class MainForm : Form
         MinimumSize = new Size(LogicalToDeviceUnits(760), LogicalToDeviceUnits(520));
         StartPosition = FormStartPosition.CenterScreen;
 
-        left = new BrowserPane(true, "Network PCs (source)", settings) { Dock = DockStyle.Fill };
-        right = new BrowserPane(false, "This computer (destination)", settings) { Dock = DockStyle.Fill };
+        left = new BrowserPane(true, "Network PCs", settings) { Dock = DockStyle.Fill };
+        right = new BrowserPane(false, "This computer", settings) { Dock = DockStyle.Fill };
         right.ItemsDropped += OnItemsDropped;
+        left.ItemsDropped += OnItemsDropped;
         panes.Panel1.Controls.Add(left);
         panes.Panel2.Controls.Add(right);
 
@@ -299,8 +300,10 @@ public class MainForm : Form
 
     CopyJob AddJob(CopyJob job)
     {
-        job.Machine = FileSource.MachineOf(job.Source);
-        job.Row = new ListViewItem(new[] { job.Machine, job.Name, job.Dest, "", "", "", "", "" }) { Tag = job };
+        // Queue under the network PC, whichever side it's on, so copies both ways over one link take turns.
+        job.Upload = !job.Source.StartsWith(@"\\") && job.Dest.StartsWith(@"\\");
+        job.Machine = FileSource.MachineOf(job.Upload ? job.Dest : job.Source);
+        job.Row = new ListViewItem(new[] { job.Upload ? "to " + job.Machine : job.Machine, job.Name, job.Dest, "", "", "", "", "" }) { Tag = job };
         jobs.Add(job);
         queue.Items.Add(job.Row);
         job.ScanTask = ScanAsync(job);

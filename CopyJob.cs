@@ -12,6 +12,8 @@ public class CopyJob
 {
     public string Source, Dest, Name, Machine;
     public string[] Files; // null for a folder copy.
+    public bool Upload; // Local source, network destination. Machine is then the destination PC.
+    bool accessDenied;
     public AppSettings Options;
     public JobState State = JobState.Waiting;
     public bool InBatch = true, ScanStarted, ScanDone;
@@ -80,6 +82,7 @@ public class CopyJob
 
     public void Log(string line)
     {
+        if (line.Contains("ERROR 5 (0x00000005)")) accessDenied = true;
         lock (log)
         {
             if (log.Count >= 500) return;
@@ -92,14 +95,14 @@ public class CopyJob
     long FilesDone => Math.Min(Interlocked.Read(ref CopiedFiles), TotalFiles);
 
     // Called on every UI refresh. Robocopy's output arrives in delayed chunks of about 30 files on a slow link,
-    // so speed comes from the bytes the process has actually read. A stall reads as 0 B/s.
+    // so speed comes from the bytes the process has actually read (written, for uploads). A stall reads as 0 B/s.
     public void SampleSpeed()
     {
         speedKnown = false;
         CurrentSpeed = 0;
         if (State != JobState.Copying) { speedSamples.Clear(); return; }
 
-        long bytes = Robocopy.BytesRead(CopyProcess);
+        long bytes = Robocopy.BytesMoved(CopyProcess, Upload);
         if (bytes < 0) return;
         var now = clock.Elapsed;
         speedSamples.Enqueue((now, bytes));
@@ -165,7 +168,7 @@ public class CopyJob
         JobState.Copying => Cts.IsCancellationRequested ? "Cancelling..." : "Copying",
         JobState.Done => "Done",
         JobState.NothingToCopy => "Nothing to copy",
-        JobState.Failed => $"Failed (code {ExitCode})",
+        JobState.Failed => accessDenied ? (Upload ? $"Failed: no write access on {Machine}" : "Failed: access denied") : $"Failed (code {ExitCode})",
         _ => "Cancelled"
     };
 }
@@ -195,9 +198,9 @@ public static class Robocopy
     static extern bool GetProcessIoCounters(IntPtr process, out IoCounters counters);
 
     // Returns -1 once the process is gone.
-    public static long BytesRead(Process process)
+    public static long BytesMoved(Process process, bool written)
     {
-        try { return process != null && GetProcessIoCounters(process.Handle, out var c) ? (long)c.ReadBytes : -1; }
+        try { return process != null && GetProcessIoCounters(process.Handle, out var c) ? (long)(written ? c.WriteBytes : c.ReadBytes) : -1; }
         catch { return -1; }
     }
 

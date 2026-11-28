@@ -43,7 +43,7 @@ public class BrowserPane : UserControl
         nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         nav.Controls.Add(MakeButton("Up", (_, _) => GoUp()), 0, 0);
         nav.Controls.Add(MakeButton("Refresh", (_, _) => Reload()), 1, 0);
-        if (!remote) nav.Controls.Add(MakeButton("New Folder", (_, _) => NewFolder()), 2, 0);
+        nav.Controls.Add(MakeButton("New Folder", (_, _) => NewFolder()), 2, 0);
         address = new AddressBar(remote ? "Network" : "This PC") { Dock = DockStyle.Fill, Margin = new Padding(3, 4, 3, 3) };
         address.PathRequested += Navigate;
         nav.Controls.Add(address, 3, 0);
@@ -75,15 +75,12 @@ public class BrowserPane : UserControl
         list.MouseClick += OnMouseClick;
         list.KeyDown += OnListKeyDown;
         list.Resize += (_, _) => FitNameColumn();
-        if (remote) list.ItemDrag += OnItemDrag;
-        else
-        {
-            list.AllowDrop = true;
-            list.DragEnter += OnDragOver;
-            list.DragOver += OnDragOver;
-            list.DragLeave += (_, _) => SetDropRow(null);
-            list.DragDrop += OnDragDrop;
-        }
+        list.ItemDrag += OnItemDrag;
+        list.AllowDrop = true;
+        list.DragEnter += OnDragOver;
+        list.DragOver += OnDragOver;
+        list.DragLeave += (_, _) => SetDropRow(null);
+        list.DragDrop += OnDragDrop;
         layout.Controls.Add(list, 0, 2);
 
         status.AutoSize = true;
@@ -272,7 +269,7 @@ public class BrowserPane : UserControl
 
     void NewFolder()
     {
-        if (CurrentPath == "") { status.Text = "Open a drive or folder first."; return; }
+        if (CurrentPath == "" || FileSource.IsHostPath(CurrentPath)) { status.Text = remote ? "Open a shared folder first." : "Open a drive or folder first."; return; }
         string name = Dialogs.Prompt(FindForm(), "New Folder", "Folder name:", "");
         if (string.IsNullOrWhiteSpace(name)) return;
         try
@@ -288,16 +285,33 @@ public class BrowserPane : UserControl
         var items = list.SelectedItems.Cast<ListViewItem>().Select(i => (Entry)i.Tag)
             .Where(s => s.Kind is EntryKind.Folder or EntryKind.Share or EntryKind.File).ToArray();
         if (items.Length == 0) { status.Text = "Only folders and files can be dragged."; return; }
-        list.DoDragDrop(new DataObject(DragFormat, items), DragDropEffects.Copy);
+        dragSource = this;
+        try { list.DoDragDrop(new DataObject(DragFormat, items), DragDropEffects.Copy); }
+        finally { dragSource = null; }
+    }
+
+    static BrowserPane dragSource; // Drops only go to the other pane.
+
+    // Our own drag from the other pane, or files from Explorer on the other side (network paths onto
+    // this computer, local paths onto a network PC). Drive roots are left out since they have no name.
+    Entry[] DraggedEntries(IDataObject data)
+    {
+        if (data.GetDataPresent(DragFormat)) return dragSource == this ? null : (Entry[])data.GetData(DragFormat);
+        if (dragSource != null || data.GetData(DataFormats.FileDrop) is not string[] paths) return null;
+        var entries = paths
+            .Where(p => p.StartsWith(@"\\") != remote && Path.GetFileName(p.TrimEnd('\\')).Length > 0)
+            .Select(p => new Entry { Path = p.TrimEnd('\\'), Name = Path.GetFileName(p.TrimEnd('\\')), Kind = Directory.Exists(p) ? EntryKind.Folder : EntryKind.File })
+            .ToArray();
+        return entries.Length == paths.Length ? entries : null;
     }
 
     void OnDragOver(object sender, DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DragFormat)) { e.Effect = DragDropEffects.None; return; }
+        if (DraggedEntries(e.Data) == null) { e.Effect = DragDropEffects.None; return; }
         var (row, target) = DropTargetAt(new Point(e.X, e.Y));
         SetDropRow(row);
         e.Effect = target != null ? DragDropEffects.Copy : DragDropEffects.None;
-        status.Text = target != null ? $"Copy into {target}" : "Open a drive or folder first.";
+        status.Text = target != null ? $"Copy into {target}" : remote ? "Open a shared folder first." : "Open a drive or folder first.";
     }
 
     void OnDragDrop(object sender, DragEventArgs e)
@@ -305,7 +319,9 @@ public class BrowserPane : UserControl
         var (_, target) = DropTargetAt(new Point(e.X, e.Y));
         SetDropRow(null);
         status.Text = $"{list.Items.Count} items";
-        if (target != null) ItemsDropped?.Invoke((Entry[])e.Data.GetData(DragFormat), target);
+        var items = DraggedEntries(e.Data);
+        // After the drop returns, so a question dialog doesn't leave Explorer waiting on the drag.
+        if (target != null && items != null) BeginInvoke(() => ItemsDropped?.Invoke(items, target));
     }
 
     // Over a folder's name: into that folder. Anywhere else: the folder being shown (Explorer's behavior).
@@ -313,8 +329,9 @@ public class BrowserPane : UserControl
     {
         var point = list.PointToClient(screen);
         var row = point.X < list.Columns[0].Width ? list.GetItemAt(point.X, point.Y) : null;
-        if (row?.Tag is Entry { IsContainer: true } entry) return (row, entry.Path);
-        return (null, CurrentPath == "" ? null : CurrentPath);
+        if (row?.Tag is Entry { IsContainer: true, Kind: not EntryKind.Host } entry) return (row, entry.Path);
+        // On the network side, the PC list and a bare \\PC can't take files.
+        return (null, CurrentPath == "" || FileSource.IsHostPath(CurrentPath) ? null : CurrentPath);
     }
 
     void SetDropRow(ListViewItem row)
